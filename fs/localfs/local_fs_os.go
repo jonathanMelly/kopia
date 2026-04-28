@@ -187,12 +187,13 @@ var _ os.FileInfo = (*filesystemEntry)(nil)
 
 func newEntry(basename string, fi os.FileInfo, prefix string) filesystemEntry {
 	return filesystemEntry{
-		TrimShallowSuffix(basename),
-		fi.Size(),
-		fi.ModTime().UnixNano(),
-		fi.Mode(),
-		platformSpecificOwnerInfo(fi),
-		platformSpecificDeviceInfo(fi),
-		prefix,
+		name:       TrimShallowSuffix(basename),
+		size:       fi.Size(),
+		mtimeNanos: fi.ModTime().UnixNano(),
+		btimeNanos: platformSpecificBirthTime(fi, prefix+basename),
+		mode:       fi.Mode(),
+		owner:      platformSpecificOwnerInfo(fi),
+		device:     platformSpecificDeviceInfo(fi),
+		prefix:     prefix,
 	}
 }
