@@ -1,3 +1,25 @@
+> **This is an unofficial fork of [kopia/kopia](https://github.com/kopia/kopia) adding birth time (file creation time) preservation.**
+> Upstream PR: [kopia/kopia#4994](https://github.com/kopia/kopia/pull/4994) — track it for eventual merge into mainline.
+>
+> **Birth time is off by default** (fully compatible with standard kopia repositories).
+> Enable it per path:
+> ```
+> kopia policy set --preserve-birth-time=true /your/path
+> ```
+> Supported platforms: macOS, Windows, FreeBSD. Linux reads btime where the filesystem exposes it.
+>
+> **Verify the feature is present** after downloading:
+> ```
+> kopia policy set --help | grep birth
+> # expected: --preserve-birth-time=...
+> ```
+>
+> **CLI users:** download the binary for your platform from [Releases](../../releases).
+>
+> **KopiaUI users:** download the binary, then go to _File → Advanced → Override Kopia executable_ and point it to this binary. Use the CLI once to set the policy, then KopiaUI works as usual.
+
+---
+
 Kopia
 =====
 
