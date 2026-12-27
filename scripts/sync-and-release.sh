@@ -2,140 +2,96 @@
 # sync-and-release.sh - manage btime fork branches and releases.
 #
 # Subcommands:
-#   sync    - fetch upstream, rebase btime branches, offer to push
+#   sync    - rebase btime-proposal on upstream/master, move btime-fork onto it
 #   release - create a btime release from the latest (or specified) upstream tag
 #
-# Usage:
+# Usage (run from btime-fork, the only branch that has this file):
 #   ./scripts/sync-and-release.sh sync
 #   ./scripts/sync-and-release.sh release             # auto-detects target tag
 #   ./scripts/sync-and-release.sh release v0.22.4     # explicit upstream tag
 #
 # Branch model:
 #   btime-proposal - pure btime feature commits, rebased on upstream/master (open PR)
-#   btime-fork     - btime-proposal + fork infra (sync script, README, CI)
+#   btime-fork     - btime-proposal + fork infra (see FORK_PATHS)
 #
 # Release branch release-btime-vX.Y.Z:
 #   btime-proposal commits cherry-picked onto the exact upstream tag.
 #   Persists locally so re-runs skip the cherry-pick when nothing changed.
+#
+# Conflicts are never resolved automatically; git rerere replays your own
+# earlier resolutions.
 set -euo pipefail
 
 PR_BRANCH="btime-proposal"
 FORK_BRANCH="btime-fork"
 UPSTREAM_REMOTE="upstream"
 ORIGIN_REMOTE="origin"
-UPSTREAM_TAG=""   # set by do_release, referenced in error messages
+WORKFLOW="btime-release.yml"
+# The only paths fork infra commits touch. Commits on btime-fork are told apart
+# from btime-proposal commits by this, so keep it complete.
+FORK_PATHS=(scripts docs Taskfile.yml README.md .github/workflows/$WORKFLOW)
+
+BUILD_CMD="${BUILD_CMD:-go build ./...}"
+GH="${GH:-gh}"
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
+die() {
+  echo "Error: $*" >&2
+  exit 1
+}
+
 confirm() {
-  local reply
-  read -r -p "$1 [y/N] " reply
+  local reply=""
+  read -r -p "$1 [y/N] " reply || true
   [[ "${reply,,}" == "y" ]]
 }
 
-# btime-specific commits = commits in btime-proposal not in upstream/master
-btime_commits_in_order() {
-  git log --reverse --format="%H" "$UPSTREAM_REMOTE/master".."$PR_BRANCH"
+require_clean() {
+  git diff --quiet HEAD || die "commit or stash your changes to tracked files first"
 }
 
-# Resolve one conflicted file by taking THEIRS (cherry-picked commit version).
-# Uses python3 to parse conflict markers reliably.
-resolve_take_theirs() {
-  local file="$1"
-  python3 -c "
-import sys
-path = sys.argv[1]
-LT, EQ, GT, BAR = '<'*7, '='*7, '>'*7, '|'*7
-with open(path) as f:
-    lines = f.read().split('\n')
-result, i = [], 0
-while i < len(lines):
-    if lines[i].startswith(LT):
-        i += 1
-        while i < len(lines) and not lines[i].startswith(BAR) and not lines[i].startswith(EQ):
-            i += 1
-        while i < len(lines) and not lines[i].startswith(EQ):
-            i += 1
-        i += 1
-        while i < len(lines) and not lines[i].startswith(GT):
-            result.append(lines[i])
-            i += 1
-        i += 1
-    else:
-        result.append(lines[i])
-        i += 1
-with open(path, 'w') as f:
-    f.write('\n'.join(result))
-" "$file"
+# Newest btime-fork commit that is not fork infra, i.e. the btime-proposal tip
+# btime-fork was built on, even if btime-proposal was rewritten since.
+fork_base() {
+  local -a exclude=()
+  local p
+  for p in "${FORK_PATHS[@]}"; do
+    exclude+=(":(exclude)$p")
+  done
+  git log -1 --format=%H "$FORK_BRANCH" -- . "${exclude[@]}"
 }
 
-# Post-resolution fixup for old upstream tags (before ospath module existed).
-fixup_for_old_tag() {
-  local file="$1"
-  case "$file" in
-    snapshot/restore/local_fs_output_windows.go)
-      python3 -c "
-import sys, re
-path = sys.argv[1]
-with open(path) as f:
-    src = f.read()
-src = src.replace(
-    'ospath.SafeLongFilename(',
-    'atomicfile.MaybePrefixLongFilenameOnWindows(')
-src = re.sub(
-    r'"github\\.com/kopia/kopia/internal/ospath"',
-    '"github.com/kopia/kopia/internal/atomicfile"',
-    src)
-with open(path, 'w') as f:
-    f.write(src)
-" "$file"
-      ;;
-  esac
+cherry_pick_stopped() {
+  cat <<EOF
+
+=== Conflict. Resolve it, then: ===
+    git add <files>
+    git cherry-pick --continue      (repeat until it is done)
+    git checkout $FORK_BRANCH
+    ./scripts/sync-and-release.sh release $1
+The rerun replays your resolutions.
+EOF
+  exit 1
 }
 
-# Cherry-pick commits with automatic conflict resolution.
-# Exits non-zero with instructions if a conflict cannot be auto-resolved.
-cherry_pick_with_auto_resolve() {
-  local -a commits=("$@")
+cherry_pick_all() {
+  local tag="$1"
+  shift
 
-  while true; do
-    local rc=0
-    if [[ "${#commits[@]}" -gt 0 ]]; then
-      git cherry-pick --no-edit "${commits[@]}" 2>/dev/null && return 0 || rc=$?
-      commits=()
+  git cherry-pick "$@" && return 0
+
+  git rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null || die "cherry-pick failed"
+
+  # a failed step is either a conflict, a resolution replayed by rerere, or a
+  # commit that the tag already contains
+  while git rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null; do
+    [[ -z "$(git diff --name-only --diff-filter=U)" ]] || cherry_pick_stopped "$tag"
+
+    if git diff --cached --quiet; then
+      git cherry-pick --skip || true
     else
-      git cherry-pick --continue --no-edit 2>/dev/null && return 0 || rc=$?
-    fi
-
-    [[ $rc -eq 0 ]] && return 0
-
-    local conflicted
-    conflicted=$(git diff --name-only --diff-filter=U 2>/dev/null || true)
-
-    if [[ -z "$conflicted" ]]; then
-      git cherry-pick --skip 2>/dev/null && return 0 || continue
-    fi
-
-    local resolved_all=true
-    while IFS= read -r f; do
-      [[ -z "$f" ]] && continue
-      printf '  Conflict: %s\n' "$f"
-      if resolve_take_theirs "$f" 2>/dev/null; then
-        fixup_for_old_tag "$f"
-        git add "$f"
-        echo "    -> auto-resolved"
-      else
-        echo "    -> cannot auto-resolve"
-        resolved_all=false
-      fi
-    done <<< "$conflicted"
-
-    if [[ "$resolved_all" == false ]]; then
-      echo ""
-      echo "=== Unresolved conflict. Fix manually then rerun: ==="
-      echo "    git add <files>"
-      echo "    bash scripts/sync-and-release.sh release ${UPSTREAM_TAG}"
-      exit 1
+      GIT_EDITOR=true git cherry-pick --continue || true
     fi
   done
 }
@@ -143,194 +99,164 @@ cherry_pick_with_auto_resolve() {
 # ── sync subcommand ───────────────────────────────────────────────────────────
 
 do_sync() {
+  require_clean
+
   echo "Fetching $UPSTREAM_REMOTE..."
   git fetch "$UPSTREAM_REMOTE" --tags --quiet
 
-  local count
-  count=$(git log --oneline "$UPSTREAM_REMOTE/master".."$PR_BRANCH" | wc -l)
-  echo ""
-  echo "btime commits to replay on updated upstream/master ($count):"
-  git log --oneline "$UPSTREAM_REMOTE/master".."$PR_BRANCH" || true
-  echo ""
-
-  local old_proposal old_fork
-  old_proposal=$(git rev-parse "$PR_BRANCH")          # full SHA, before rebase
+  local base old_proposal old_fork
+  base=$(fork_base)
+  old_proposal=$(git rev-parse --short "$PR_BRANCH")
   old_fork=$(git rev-parse --short "$FORK_BRANCH")
 
-  echo "Rebasing $PR_BRANCH onto $UPSTREAM_REMOTE/master..."
-  git checkout "$PR_BRANCH"
-  git rebase "$UPSTREAM_REMOTE/master"
+  echo ""
+  echo "Fork infra commits to keep on $FORK_BRANCH:"
+  git log --oneline "$base".."$FORK_BRANCH"
+  echo ""
 
-  echo "Rebasing $FORK_BRANCH fork-infra commits onto new $PR_BRANCH tip..."
-  git checkout "$FORK_BRANCH"
-  # --onto ensures only commits ABOVE old btime-proposal are replayed,
-  # preserving any local squash/rewrites the user made to btime-fork.
-  git rebase --onto "$PR_BRANCH" "$old_proposal" "$FORK_BRANCH"
+  echo "Rebasing $PR_BRANCH onto $UPSTREAM_REMOTE/master..."
+  git rebase "$UPSTREAM_REMOTE/master" "$PR_BRANCH" \
+    || die "resolve, 'git rebase --continue', 'git checkout $FORK_BRANCH', then rerun sync"
+
+  echo "Moving fork infra commits onto the new $PR_BRANCH tip..."
+  git rebase --onto "$PR_BRANCH" "$base" "$FORK_BRANCH" \
+    || die "resolve, then 'git rebase --continue'"
 
   echo ""
   echo "Sync complete (local only):"
-  printf '  %-20s %s -> %s\n' "$PR_BRANCH" "${old_proposal:0:8}" "$(git rev-parse --short "$PR_BRANCH")"
+  printf '  %-20s %s -> %s\n' "$PR_BRANCH" "$old_proposal" "$(git rev-parse --short "$PR_BRANCH")"
   printf '  %-20s %s -> %s\n' "$FORK_BRANCH" "$old_fork" "$(git rev-parse --short "$FORK_BRANCH")"
-  echo "Inspect: git log $PR_BRANCH  |  git log $FORK_BRANCH"
   echo ""
 
-  confirm "Push $PR_BRANCH to $ORIGIN_REMOTE (--force-with-lease)?" \
-    && git push "$ORIGIN_REMOTE" "$PR_BRANCH" --force-with-lease \
-    || echo "Skipped."
-
-  confirm "Push $FORK_BRANCH to $ORIGIN_REMOTE (--force-with-lease)?" \
-    && git push "$ORIGIN_REMOTE" "$FORK_BRANCH" --force-with-lease \
-    || echo "Skipped."
-
-  echo "Done."
+  local branch
+  for branch in "$PR_BRANCH" "$FORK_BRANCH"; do
+    if confirm "Push $branch to $ORIGIN_REMOTE (--force-with-lease)?"; then
+      git push "$ORIGIN_REMOTE" "$branch" --force-with-lease
+    else
+      echo "Skipped."
+    fi
+  done
 }
 
 # ── release subcommand ────────────────────────────────────────────────────────
 
-do_release() {
-  git fetch "$UPSTREAM_REMOTE" --tags --quiet
-
-  # determine upstream tag
-  local tag="${1:-}"
-  if [[ -z "$tag" ]]; then
-    # prefer newest upstream tag with no btime release yet
-    tag=$(git tag --list "v*" --sort=-version:refname \
-      | grep -v -- "-btime" \
-      | while read -r t; do
-          git tag --list "${t}-btime*" | grep -q . || { echo "$t"; break; }
-        done || true)
-
-    if [[ -n "$tag" ]]; then
-      echo "Newest upstream tag without a btime release: $tag"
-    else
-      tag=$(git tag --list "v*" --sort=-version:refname | grep -v -- "-btime" | head -1)
-      echo "All recent upstream tags already have btime releases. Latest: $tag"
+newest_tag_without_release() {
+  local t
+  for t in $(git tag --list "v*" --sort=-version:refname | grep -v -- "-btime"); do
+    if [[ -z "$(git tag --list "${t}-btime*")" ]]; then
+      echo "$t"
+      return
     fi
-  fi
-  UPSTREAM_TAG="$tag"
+  done
+  die "every upstream tag has a btime release; name one explicitly"
+}
 
-  # determine btime tag name
-  local btime_tag="${tag}-btime"
-  if git tag --list "${tag}-btime*" | grep -q .; then
-    local existing last n
-    existing=$(git tag --list "${tag}-btime*" --sort=version:refname)
-    last=$(echo "$existing" | tail -1)
-    echo ""
-    echo "Existing btime releases for $tag:"
-    echo "$existing"
-    if [[ "$last" == "${tag}-btime" ]]; then
-      n=2
-    else
-      n=$(echo "$last" | grep -oE '[0-9]+$')
-      n=$((n + 1))
-    fi
+next_btime_tag() {
+  local tag="$1" btime_tag="$1-btime" n=1
+  while git rev-parse -q --verify "refs/tags/$btime_tag" >/dev/null; do
+    n=$((n + 1))
     btime_tag="${tag}-btime${n}"
-    echo ""
-    confirm "Create additional release as $btime_tag?" || { echo "Aborted."; exit 0; }
-  else
-    echo "Will create: $btime_tag"
+  done
+  echo "$btime_tag"
+}
+
+build_release_branch() {
+  local tag="$1" branch="$2" proposal_tip="$3"
+  local -a commits
+
+  # replays your earlier conflict resolutions
+  git config rerere.enabled true
+  git config rerere.autoupdate true
+
+  if git rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
+    echo "Rebuilding $branch..."
+    git checkout -q "$FORK_BRANCH"
+    git branch -D "$branch"
   fi
 
-  # short-circuit if tag already exists locally
-  if git rev-parse "$btime_tag" >/dev/null 2>&1; then
-    echo "Tag $btime_tag already exists locally."
-    confirm "Push it to $ORIGIN_REMOTE now?" \
-      && git push "$ORIGIN_REMOTE" "$btime_tag" \
-      || echo "Nothing pushed."
-    exit 0
-  fi
+  mapfile -t commits < <(git rev-list --reverse "$UPSTREAM_REMOTE/master".."$proposal_tip")
+  git checkout -b "$branch" "$tag"
+  echo "Applying ${#commits[@]} btime commits onto $tag"
 
-  # build or reuse release branch
-  local release_branch="release-btime-${tag}"
-  local proposal_tip
+  cherry_pick_all "$tag" "${commits[@]}"
+
+  # Record the proposal tip in an empty commit message - no file in the tree.
+  git commit --allow-empty -m "chore(release): btime-proposal-tip: ${proposal_tip} [skip ci]"
+}
+
+do_release() {
+  require_clean
+  [[ "$(git branch --show-current)" == "$FORK_BRANCH" ]] || die "run this from $FORK_BRANCH"
+
+  git fetch "$UPSTREAM_REMOTE" --tags --quiet
+  git fetch "$ORIGIN_REMOTE" --tags --quiet
+
+  local tag="${1:-}" btime_tag branch proposal_tip recorded=""
+  [[ -n "$tag" ]] || tag=$(newest_tag_without_release)
+  btime_tag=$(next_btime_tag "$tag")
+  branch="release-btime-${tag}"
   proposal_tip=$(git rev-parse "$PR_BRANCH")
 
-  local needs_build=true
-  if git rev-parse "$release_branch" >/dev/null 2>&1; then
-    local recorded
-    recorded=$(git log "${release_branch}" --format="%s" \
-      | grep "btime-proposal-tip:" \
-      | head -1 \
-      | sed 's/.*btime-proposal-tip: \([0-9a-f]*\).*/\1/' || echo "")
-    if [[ "$recorded" == "$proposal_tip" ]]; then
-      echo "Release branch $release_branch is up-to-date (${proposal_tip:0:8}). Skipping cherry-pick."
-      needs_build=false
-    else
-      echo "btime-proposal changed (${recorded:0:8} -> ${proposal_tip:0:8}). Rebuilding..."
-      git branch -D "$release_branch"
-    fi
+  if [[ "$btime_tag" != "${tag}-btime" ]]; then
+    confirm "$tag already has a release. Create $btime_tag?" || die "aborted"
   fi
 
-  if [[ "$needs_build" == true ]]; then
-    echo ""
-    git checkout -b "$release_branch" "$tag"
-
-    local -a commits
-    mapfile -t commits < <(btime_commits_in_order)
-    echo "Applying ${#commits[@]} btime commits onto $tag:"
-    for c in "${commits[@]}"; do
-      git log -1 --format="  %h %s" "$c"
-    done
-    echo ""
-
-    cherry_pick_with_auto_resolve "${commits[@]}"
-
-    # Record the proposal tip in an empty commit message — no file in the tree.
-    git commit --allow-empty -m "chore(release): btime-proposal-tip: ${proposal_tip} [skip ci]"
-
-    git checkout "$FORK_BRANCH"
+  if git rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
+    recorded=$(git log -1 --grep="btime-proposal-tip:" --format=%s "$branch" | sed -n 's/.*tip: \([0-9a-f]*\).*/\1/p')
   fi
 
-  # smoke test
-  echo ""
-  echo "Building release branch..."
-  git checkout "$release_branch"
-  if ! go build ./...; then
-    echo "Build failed - resolve issues and rerun."
-    git checkout "$FORK_BRANCH"
-    exit 1
+  # commits you add on top of the marker to fix the build are kept
+  if [[ "$recorded" == "$proposal_tip" ]]; then
+    echo "$branch is up to date with $PR_BRANCH."
+    git checkout -q "$branch"
+  else
+    build_release_branch "$tag" "$branch" "$proposal_tip"
   fi
-  echo "Build OK."
 
-  # tag
-  git tag "$btime_tag" -m "btime fork release based on $tag"
-  git checkout "$FORK_BRANCH"
-  echo "Created local tag: $btime_tag"
+  echo "Building $branch..."
+  if ! $BUILD_CMD; then
+    git checkout -q "$FORK_BRANCH"
+    die "build failed; commit a fix on $branch and rerun"
+  fi
+  git checkout -q "$FORK_BRANCH"
 
-  # summary and push
-  echo ""
-  echo "Release ready:"
-  echo "  Branch : $release_branch"
-  echo "  Tag    : $btime_tag"
-  echo "  Inspect: git log --oneline $release_branch"
-  echo ""
+  git tag "$btime_tag" "$branch" -m "btime fork release based on $tag"
+  echo "Created local tag $btime_tag (inspect: git log --oneline $branch)"
 
-  local warn=false
-  git ls-remote --exit-code "$ORIGIN_REMOTE" "refs/heads/$PR_BRANCH" >/dev/null 2>&1 \
-    || { echo "Warning: $PR_BRANCH not yet pushed."; warn=true; }
-  git ls-remote --exit-code "$ORIGIN_REMOTE" "refs/heads/$FORK_BRANCH" >/dev/null 2>&1 \
-    || { echo "Warning: $FORK_BRANCH not yet pushed."; warn=true; }
-  [[ "$warn" == true ]] && echo "Push branches first for a clean CI release." && echo ""
+  if [[ "$(git rev-parse "$FORK_BRANCH")" != "$(git rev-parse -q --verify "$ORIGIN_REMOTE/$FORK_BRANCH" || true)" ]]; then
+    echo "Warning: $FORK_BRANCH differs from $ORIGIN_REMOTE; CI runs the pushed workflow."
+  fi
 
-  confirm "Push tag $btime_tag to $ORIGIN_REMOTE (triggers CI release)?" \
-    && git push "$ORIGIN_REMOTE" "$btime_tag" \
-    || echo "Tag kept locally only: $btime_tag"
+  local -a dispatch=(workflow run "$WORKFLOW" --repo "$(git remote get-url "$ORIGIN_REMOTE")" --ref "$FORK_BRANCH" -f "tag_name=$btime_tag")
 
-  echo "Done."
+  if confirm "Push $btime_tag to $ORIGIN_REMOTE and start the CI release?"; then
+    git push "$ORIGIN_REMOTE" "$btime_tag"
+    $GH "${dispatch[@]}"
+  else
+    echo "Tag kept locally only. To release later:"
+    echo "  git push $ORIGIN_REMOTE $btime_tag && gh ${dispatch[*]}"
+  fi
 }
 
 # ── main ──────────────────────────────────────────────────────────────────────
 
-MODE="${1:-}"
-shift || true
+# Everything runs from functions so that bash has read the whole file before a
+# checkout removes or changes it.
+main() {
+  local mode="${1:-}"
+  shift || true
 
-case "$MODE" in
-  sync)    do_sync ;;
-  release) do_release "$@" ;;
-  *)
-    echo "Usage:"
-    echo "  $0 sync                   # rebase btime branches onto latest upstream"
-    echo "  $0 release [TAG]          # create/update btime release for TAG"
-    exit 1
-    ;;
-esac
+  case "$mode" in
+    sync) do_sync ;;
+    release) do_release "$@" ;;
+    *)
+      echo "Usage:"
+      echo "  $0 sync                   # rebase btime branches onto latest upstream"
+      echo "  $0 release [TAG]          # create a btime release for TAG"
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"
+exit

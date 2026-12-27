@@ -14,6 +14,9 @@
 > # expected: --preserve-birth-time=...
 > ```
 >
+> Releases after `v0.22.3-btime` store birth time in a new place and do not read the old one:
+> to restore birth times from a snapshot made with `v0.22.3-btime`, use that binary.
+>
 > **CLI users:** download the binary for your platform from [Releases](../../releases).
 >
 > **KopiaUI users:** download the binary, then go to _File → Advanced → Override Kopia executable_ and point it to this binary. Use the CLI once to set the policy, then KopiaUI works as usual.

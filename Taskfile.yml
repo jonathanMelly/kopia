@@ -1,0 +1,52 @@
+# Fork-only helpers (kept on btime-fork).
+version: "3"
+
+vars:
+  HTMLUI: '{{.HTMLUI | default "../htmlui"}}'
+  TRY: '{{.TRY | default (printf "%s/kopia-ui-try" (env "TEMP" | default "/tmp" | toSlash))}}'
+  EXE: '{{.TRY}}/kopia{{exeExt}}'
+  KOPIA_TRY: '{{.EXE}} --config-file={{.TRY}}/repository.config'
+  ADDRESS: 127.0.0.1:51515
+
+env:
+  KOPIA_CHECK_FOR_UPDATES: "false"
+
+tasks:
+  ui:try:
+    desc: "Try the local htmlui on a throwaway repository (HTMLUI=path, Ctrl+C to stop)"
+    env:
+      KOPIA_PASSWORD: throwaway
+      KOPIA_LOG_DIR: "{{.TRY}}/logs"
+      KOPIA_CACHE_DIRECTORY: "{{.TRY}}/cache"
+    cmds:
+      - rm -rf "{{.TRY}}"
+      - mkdir -p "{{.TRY}}/data"
+      - test -d "{{.HTMLUI}}/node_modules" || (cd "{{.HTMLUI}}" && npm ci)
+      - cd "{{.HTMLUI}}" && npm run build
+      - go build -o "{{.EXE}}" .
+      - echo hello > "{{.TRY}}/data/old-file.txt"
+      # an obviously old birth time, to recognise it after a restore
+      - cmd: powershell -NoProfile -Command "(Get-Item '{{.TRY}}/data/old-file.txt').CreationTimeUtc=[datetime]'2001-02-03T04:05:06Z'"
+        platforms: [windows]
+      - cmd: SetFile -d "02/03/2001 04:05:06" "{{.TRY}}/data/old-file.txt"
+        platforms: [darwin]
+      - '{{.KOPIA_TRY}} repository create filesystem --path="{{.TRY}}/repo"'
+      - "{{.KOPIA_TRY}} policy set --global --preserve-birth-time=true"
+      - '{{.KOPIA_TRY}} snapshot create "{{.TRY}}/data"'
+      - echo "Open http://{{.ADDRESS}} and restore into a folder under {{.TRY}}"
+      - '{{.KOPIA_TRY}} server start --address={{.ADDRESS}} --insecure --without-password --html="{{.HTMLUI}}/build"'
+
+  btime:check-old:
+    desc: "List snapshots using the pre-attributes btime field (OLD=path to a v0.22.3-btime kopia)"
+    requires:
+      vars: [OLD]
+    cmds:
+      # must be an old fork binary: other builds drop the field when printing
+      - >-
+        "{{.OLD}}" snapshot list --all --json
+        | jq -r '.[] | select(.rootEntry.btime) | "\(.startTime) \(.source.userName)@\(.source.host):\(.source.path)"'
+
+  script:test:
+    desc: "Test sync-and-release.sh against throwaway repositories"
+    cmds:
+      - bash scripts/test-sync-and-release.sh
