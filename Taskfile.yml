@@ -33,8 +33,8 @@ tasks:
       - '{{.KOPIA_TRY}} repository create filesystem --path="{{.TRY}}/repo"'
       - "{{.KOPIA_TRY}} policy set --global --preserve-birth-time=true"
       - '{{.KOPIA_TRY}} snapshot create "{{.TRY}}/data"'
-      - echo "Open http://{{.ADDRESS}} and restore into a folder under {{.TRY}}"
-      - '{{.KOPIA_TRY}} server start --address={{.ADDRESS}} --insecure --without-password --html="{{.HTMLUI}}/build"'
+      - echo "Open http://{{.ADDRESS}}, log in as kopia with the SERVER PASSWORD printed below, and restore into a folder under {{.TRY}}"
+      - '{{.KOPIA_TRY}} server start --address={{.ADDRESS}} --insecure --random-password --html="{{.HTMLUI}}/build"'
 
   btime:check-old:
     desc: "List snapshots using the pre-attributes btime field (OLD=path to a v0.22.3-btime kopia)"
