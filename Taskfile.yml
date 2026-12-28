@@ -6,7 +6,8 @@ vars:
   TRY: '{{.TRY | default (printf "%s/kopia-ui-try" (env "TEMP" | default "/tmp" | toSlash))}}'
   EXE: '{{.TRY}}/kopia{{exeExt}}'
   KOPIA_TRY: '{{.EXE}} --config-file={{.TRY}}/repository.config'
-  ADDRESS: 127.0.0.1:51515
+  # port 0: any free port (Windows reserves ranges that may include 51515)
+  ADDRESS: 127.0.0.1:0
 
 env:
   KOPIA_CHECK_FOR_UPDATES: "false"
@@ -33,7 +34,7 @@ tasks:
       - '{{.KOPIA_TRY}} repository create filesystem --path="{{.TRY}}/repo"'
       - "{{.KOPIA_TRY}} policy set --global --preserve-birth-time=true"
       - '{{.KOPIA_TRY}} snapshot create "{{.TRY}}/data"'
-      - echo "Open http://{{.ADDRESS}}, log in as kopia with the SERVER PASSWORD printed below, and restore into a folder under {{.TRY}}"
+      - echo "Open the SERVER ADDRESS printed below, log in as kopia with the SERVER PASSWORD printed below, and restore into a folder under {{.TRY}}"
       - '{{.KOPIA_TRY}} server start --address={{.ADDRESS}} --insecure --random-password --html="{{.HTMLUI}}/build"'
 
   btime:check-old:
