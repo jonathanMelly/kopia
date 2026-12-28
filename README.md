@@ -6,7 +6,7 @@
 > ```
 > kopia policy set --preserve-birth-time=true /your/path
 > ```
-> Supported platforms: macOS, Windows, FreeBSD. Linux reads btime where the filesystem exposes it.
+> Capture and restore: macOS, Windows. Capture only: FreeBSD, and Linux where the filesystem exposes birth time.
 >
 > **Verify the feature is present** after downloading:
 > ```
