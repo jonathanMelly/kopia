@@ -47,6 +47,32 @@ tasks:
         "{{.OLD}}" snapshot list --all --json
         | jq -r '.[] | select(.rootEntry.btime) | "\(.startTime) \(.source.userName)@\(.source.host):\(.source.path)"'
 
+  release:
+    desc: "Publish a btime release with binaries built by CI (TAG=v0.23.1, default: newest upstream tag without one)"
+    interactive: true
+    env:
+      # unlike go build, vet also compiles the tests that CI runs before publishing
+      BUILD_CMD: go vet ./fs/... ./snapshot/... ./cli .
+    preconditions:
+      - sh: gh auth status
+        msg: "log in first: gh auth login"
+    cmds:
+      - bash scripts/sync-and-release.sh release {{.TAG}}
+
+  release:watch:
+    desc: "Follow the latest release run, then list the releases"
+    vars:
+      REPO:
+        sh: git remote get-url origin
+      RUN:
+        sh: gh run list --repo "{{.REPO}}" --workflow btime-release.yml --limit 1 --json databaseId --jq ".[0].databaseId"
+    preconditions:
+      - sh: test -n "{{.RUN}}"
+        msg: "no release run found"
+    cmds:
+      - gh run watch {{.RUN}} --repo "{{.REPO}}" --exit-status
+      - gh release list --repo "{{.REPO}}" --limit 3
+
   script:test:
     desc: "Test sync-and-release.sh against throwaway repositories"
     cmds:
