@@ -94,13 +94,15 @@ func TestNewCachedDirEntry_PreservesCachedBtime_WhenCurrentLacksBtime(t *testing
 	mtime := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
 
 	cached := &mockCachedFileWithBtime{
-		name: "file.txt", mode: 0o644, size: 100, modTime: mtime,
-		birthTime: cachedBtime,
+		mockFileWithBtime: mockFileWithBtime{
+			mockFileBase: mockFileBase{name: "file.txt", mode: 0o644, size: 100, modTime: mtime},
+			birthTime:    cachedBtime,
+		},
 	}
 
 	// Current entry has NO btime (e.g., tmpfs, NFS, or older kernel without STATX_BTIME)
 	current := &mockFileNoBtime{
-		name: "file.txt", mode: 0o644, size: 100, modTime: mtime,
+		mockFileBase: mockFileBase{name: "file.txt", mode: 0o644, size: 100, modTime: mtime},
 	}
 
 	de, err := btimeUploader().newCachedDirEntry(current, cached, "file.txt")
@@ -123,14 +125,16 @@ func TestNewCachedDirEntry_UsesCurrentBtime_WhenAvailable(t *testing.T) {
 	mtime := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
 
 	cached := &mockCachedFileWithBtime{
-		name: "file.txt", mode: 0o644, size: 100, modTime: mtime,
-		birthTime: cachedBtime,
+		mockFileWithBtime: mockFileWithBtime{
+			mockFileBase: mockFileBase{name: "file.txt", mode: 0o644, size: 100, modTime: mtime},
+			birthTime:    cachedBtime,
+		},
 	}
 
 	// Current entry has different btime (e.g., user corrected creation date)
 	current := &mockFileWithBtime{
-		name: "file.txt", mode: 0o644, size: 100, modTime: mtime,
-		birthTime: currentBtime,
+		mockFileBase: mockFileBase{name: "file.txt", mode: 0o644, size: 100, modTime: mtime},
+		birthTime:    currentBtime,
 	}
 
 	de, err := btimeUploader().newCachedDirEntry(current, cached, "file.txt")
@@ -150,11 +154,13 @@ func TestNewCachedDirEntry_NoBtime_WhenNeitherHasBtime(t *testing.T) {
 	mtime := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
 
 	cached := &mockCachedFileNoBtime{
-		name: "file.txt", mode: 0o644, size: 100, modTime: mtime,
+		mockFileNoBtime: mockFileNoBtime{
+			mockFileBase: mockFileBase{name: "file.txt", mode: 0o644, size: 100, modTime: mtime},
+		},
 	}
 
 	current := &mockFileNoBtime{
-		name: "file.txt", mode: 0o644, size: 100, modTime: mtime,
+		mockFileBase: mockFileBase{name: "file.txt", mode: 0o644, size: 100, modTime: mtime},
 	}
 
 	de, err := btimeUploader().newCachedDirEntry(current, cached, "file.txt")
