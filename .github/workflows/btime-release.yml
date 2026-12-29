@@ -103,12 +103,22 @@ jobs:
 
             Based on upstream kopia ${{ inputs.tag_name }}.
 
+            > [!WARNING]
+            > **Breaking change for users of `v0.22.3-btime`:** birth time is now stored in a different
+            > place in the snapshot metadata, and the old place is no longer read.
+            > - Birth times in snapshots made with `v0.22.3-btime` are **not restored** by this release;
+            >   only `v0.22.3-btime` restores them, so keep that binary.
+            > - File contents and all other metadata of those snapshots restore normally.
+            > - New snapshots capture birth time again from the source files.
+            >
+            > **Need to migrate old snapshots?** No migration tool is provided:
+            > contact the author, [jonathanMelly](https://github.com/jonathanMelly).
+
             **Enable birth time preservation:**
             ```
             kopia policy set --preserve-birth-time=true <path>
             ```
             Default is off — fully compatible with standard kopia repositories.
-            Birth times in snapshots made with v0.22.3-btime are only restored by that release.
 
             **Verify the feature is present:**
             ```

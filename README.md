@@ -14,8 +14,9 @@
 > # expected: --preserve-birth-time=...
 > ```
 >
-> Releases after `v0.22.3-btime` store birth time in a new place and do not read the old one:
-> to restore birth times from a snapshot made with `v0.22.3-btime`, use that binary.
+> **Breaking change after `v0.22.3-btime`:** birth time is stored in a new place and the old one is not read.
+> To restore birth times from a snapshot made with `v0.22.3-btime`, use that binary.
+> If you need a migration tool, contact the author, [jonathanMelly](https://github.com/jonathanMelly).
 >
 > **CLI users:** download the binary for your platform from [Releases](../../releases).
 >
