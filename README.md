@@ -16,7 +16,7 @@
 >
 > **Breaking change after `v0.22.3-btime`:** birth time is stored in a new place and the old one is not read.
 > To restore birth times from a snapshot made with `v0.22.3-btime`, use that binary.
-> If you need a migration tool, contact the author, [jonathanMelly](https://github.com/jonathanMelly).
+> If you need a migration tool, contact the author by [opening an issue](https://github.com/jonathanMelly/kopia/issues).
 >
 > **CLI users:** download the binary for your platform from [Releases](../../releases).
 >

@@ -112,7 +112,7 @@ jobs:
             > - New snapshots capture birth time again from the source files.
             >
             > **Need to migrate old snapshots?** No migration tool is provided:
-            > contact the author, [jonathanMelly](https://github.com/jonathanMelly).
+            > contact the author by [opening an issue](https://github.com/jonathanMelly/kopia/issues).
 
             **Enable birth time preservation:**
             ```
